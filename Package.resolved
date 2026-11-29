@@ -1,5 +1,5 @@
 {
-  "originHash" : "c1c3334c8d5b02f368bae6908bcfd15411d051f31c04fdf0780aae96b7069c04",
+  "originHash" : "73b38050b500ad2c73966477fa16646d1e1ebc0a0a53f6a9f33038e347b9bace",
   "pins" : [
     {
       "identity" : "compress-nio",
@@ -213,8 +213,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sevki/WorkerKit.git",
       "state" : {
-        "branch" : "fix-email-rpc-calls",
-        "revision" : "08aadd5693183e00562238d12e438a789964d573"
+        "branch" : "main",
+        "revision" : "142a186ccc6dc12f2403fda3ca05f198edef9feb"
       }
     }
   ],
