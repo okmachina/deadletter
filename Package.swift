@@ -12,7 +12,9 @@ let package = Package(
         .library(name: "JMAP", targets: ["JMAP"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/sevki/WorkerKit.git", branch: "main"),
+        // Temporarily the branch of sevki/WorkerKit#24 (a fix to the email
+        // bindings this package uses); back to main once it merges.
+        .package(url: "https://github.com/sevki/WorkerKit.git", branch: "fix-email-rpc-calls"),
         .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", from: "0.59.0"),
         .package(url: "https://github.com/elementary-swift/elementary.git", from: "0.9.0"),
     ],

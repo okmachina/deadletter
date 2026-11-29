@@ -11,22 +11,13 @@ import WorkerKit
 /// - `/auth/token`: exchange Basic credentials for an API token.
 /// - `/api/admin/…`: the admin JSON API (bearer ADMIN_TOKEN).
 /// - `/`, `/login`, `/account/…`, `/admin/…`: the web pages.
-/// - `/__flaremail/inbound`: inbound mail, reachable only from the `email`
-///   handler in `JavaScript/index.mjs`.
+///
+/// Inbound mail arrives through `email(message:env:ctx:)` below.
 @Event(.fetch)
 func fetch(req: Request, env: Env, ctx: Context) async throws -> Response {
     let url = HTTP.URLParts(req)
     let path = url.path
     let method = req.method
-
-    if path == "/__flaremail/inbound" {
-        // The email handler passes the message on an env that inherits the
-        // real one; an HTTP request can never set this property.
-        guard method == "POST", let email = env.jsObject.__flaremailEmail.object else {
-            return .error("Not Found", 404)
-        }
-        return try await Inbound.handle(req, email: email, env: env)
-    }
 
     if path == "/.well-known/jmap" || path.hasPrefix("/jmap/") {
         if method == "OPTIONS" { return HTTP.withCORS(.empty(status: 204)) }
@@ -157,36 +148,49 @@ enum JMAPRoutes {
     }
 }
 
-/// Receives mail from Cloudflare Email Routing (see `JavaScript/index.mjs`).
+/// Receives mail from Cloudflare Email Routing.
 ///
-/// The response tells the JavaScript handler what to do: 200 with
-/// `{"forward": [...]}` accepts the message (and forwards copies); a 5xx
-/// with an SMTP reply as its body rejects it permanently; anything thrown
-/// is a temporary failure that the sender retries.
-enum Inbound {
-    static let maxSize = 25 * 1024 * 1024
+/// An unknown recipient, an oversized message or a full mailbox is rejected
+/// permanently with `setReject`, which bounces it; an error thrown from here
+/// is a temporary failure that the sender retries. Accepted mail is also
+/// forwarded to the account's forwarding addresses, if any.
+@Event(.email)
+func email(message: ForwardableEmailMessage, env: Env, ctx: Context) async throws {
+    let maxSize = 25 * 1024 * 1024
+    let recipient = message.to
+    let sender = message.from
+    if message.rawSize > maxSize {
+        message.setReject("552 5.3.4 Message too big")
+        return
+    }
+    guard let route = try await DirectoryClient(env).call("resolve", ["recipient": .string(recipient)]).object,
+          let context = AccountContext(directoryAccount: .object(route)) else {
+        JS.log("flaremail: rejected mail from \(sender) to unknown recipient \(recipient)")
+        message.setReject("550 5.1.1 <\(recipient)>: Recipient address rejected: no such user")
+        return
+    }
+    let raw = try await message.raw()
+    guard raw.count <= maxSize else {
+        message.setReject("552 5.3.4 Message too big")
+        return
+    }
 
-    static func handle(_ req: Request, email: JSObject, env: Env) async throws -> Response {
-        let recipient = email.to.string ?? ""
-        let sender = email.from.string ?? ""
-        if let size = email.size.number, Int(size) > maxSize {
-            return .text("552 5.3.4 Message too big", status: 552)
-        }
-        guard let route = try await DirectoryClient(env).call("resolve", ["recipient": .string(recipient)]).object,
-              let context = AccountContext(directoryAccount: .object(route)) else {
-            JS.log("flaremail: rejected mail from \(sender) to unknown recipient \(recipient)")
-            return .text("550 5.1.1 <\(recipient)>: Recipient address rejected: no such user", status: 550)
-        }
-        let raw = try await req.bytes()
-        guard raw.count <= maxSize else { return .text("552 5.3.4 Message too big", status: 552) }
+    let result = JSON(text: try await context.stub(env).call(
+        "deliver", context.serialized, ByteArray(raw), Int(route["quotaBytes"]?.int ?? 0), as: String.self
+    ))
+    if let error = result["error"]?.string {
+        message.setReject(error)
+        return
+    }
+    JS.log("flaremail: delivered \(raw.count) bytes from \(sender) to \(context.address)")
 
-        let result = JSON(text: try await context.stub(env).call(
-            "deliver", context.serialized, ByteArray(raw), Int(route["quotaBytes"]?.int ?? 0), as: String.self
-        ))
-        if let error = result["error"]?.string {
-            return .text(error, status: 552)
+    // Forwarding targets must be verified destination addresses; a failure
+    // to forward doesn't undo the delivery.
+    for address in route["forwardTo"]?.strings ?? [] {
+        do {
+            try await message.forward(address)
+        } catch {
+            JS.error("flaremail: forwarding to \(address) failed: \(error)")
         }
-        JS.log("flaremail: delivered \(raw.count) bytes from \(sender) to \(context.address)")
-        return HTTP.json(["id": result["id"] ?? .null, "forward": route["forwardTo"] ?? []])
     }
 }

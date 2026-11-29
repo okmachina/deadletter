@@ -162,23 +162,19 @@ final class R2BlobStore: BlobStore, @unchecked Sendable {
 }
 
 /// The `send_email` binding as a `MailTransport`. It sends one message per
-/// recipient, because the binding's `EmailMessage` takes a single envelope
-/// recipient. `JavaScript/index.mjs` defines `__flaremailSend`, which needs
-/// `EmailMessage` from the `cloudflare:email` module.
+/// recipient, because an `EmailMessage` has a single envelope recipient.
 final class SendEmailTransport: MailTransport, @unchecked Sendable {
-    let binding: JSObject
+    let binding: SendEmail
 
+    /// Nil when the worker has no such binding, so sending is disabled.
     init?(_ env: Env, name: String = "SEND_EMAIL") {
-        guard let binding = env.jsObject[name].object else { return nil }
-        self.binding = binding
+        guard env.jsObject[name].object != nil else { return nil }
+        binding = env.sendEmail(name)
     }
 
     func send(from: String, recipients: [String], raw: [UInt8]) async throws {
-        guard let send = JSObject.global.__flaremailSend.function else {
-            throw JSException(message: "globalThis.__flaremailSend is missing; deploy with JavaScript/index.mjs as the entry point")
-        }
         for recipient in recipients {
-            _ = try await JS.await(send(binding, from, recipient, JSTypedArray<UInt8>(raw).jsValue))
+            try await binding.send(EmailMessage(from: from, to: recipient, raw: raw))
         }
     }
 }

@@ -1,7 +1,8 @@
 // flaremail on Cloudflare Workers.
 //
-// `Scripts/build.sh` writes build/worker/ (worker.mjs, WorkerKit.wasm and
-// this repo's JavaScript/index.mjs); `no_bundle` uploads those files as-is.
+// `Scripts/build.sh` writes build/worker/ (WorkerKit's worker.mjs, with the
+// fetch and email handlers and the Durable Object classes, and
+// WorkerKit.wasm); `no_bundle` uploads those files as-is.
 //
 // Before the first deploy:
 //   wrangler r2 bucket create flaremail-mail
@@ -10,7 +11,7 @@
 // that sends to this worker (see README.md).
 {
   "name": "flaremail",
-  "main": "build/worker/index.mjs",
+  "main": "build/worker/worker.mjs",
   "no_bundle": true,
   "find_additional_modules": true,
   "base_dir": "build/worker",

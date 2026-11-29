@@ -8,8 +8,8 @@ An email provider that runs entirely on Cloudflare, written in Swift with [Worke
 - **Web pages**: sign-in, account settings (JMAP connection details, app tokens, password) and an admin console. They are rendered server-side with [Elementary](https://github.com/elementary-swift/elementary).
 
 ```
-Email Routing ──email()──▶ JavaScript/index.mjs ──▶ Swift fetch handler ──▶ DirectoryObject (routing)
-                                                                      └───▶ MailboxObject(account) ──▶ R2
+Email Routing ──▶ @Event(.email) handler ──▶ DirectoryObject (routing)
+                                      └───▶ MailboxObject(account) ──▶ R2
 JMAP client ──HTTPS──▶ /jmap/api ──▶ MailboxObject(account) ──▶ send_email binding (outbound)
 ```
 
@@ -19,8 +19,7 @@ JMAP client ──HTTPS──▶ /jmap/api ──▶ MailboxObject(account) ─�
 |---|---|
 | `Sources/MailCore` | RFC 5322/MIME parsing and composition (encoded-words, RFC 2231 parameters, quoted-printable, base64, charsets, addresses, dates). It doesn't use Foundation, which keeps the wasm small. |
 | `Sources/JMAP` | The JMAP server and the directory, written against small `SQLDatabase` / `BlobStore` / `MailTransport` protocols. |
-| `Sources/FlareMail` | The Worker: HTTP routing, auth, the `MailboxObject` and `DirectoryObject` Durable Objects, R2/SQL/WebCrypto adapters, the pages. |
-| `JavaScript/index.mjs` | The entry module. It adds the Email Routing `email` handler and the `send_email` glue that WorkerKit has no Swift API for yet. |
+| `Sources/FlareMail` | The Worker: the `@Event(.fetch)` and `@Event(.email)` handlers, auth, the `MailboxObject` and `DirectoryObject` Durable Objects, R2/SQL/WebCrypto/`send_email` adapters, the pages. |
 | `Tests/MailCoreTests`, `Tests/JMAPTests` | Native tests. The JMAP tests run against real SQLite. |
 | `Tests/e2e` | Runs the built worker under `wrangler dev`: provisioning, inbound mail, JMAP, uploads, sending, tokens and the web pages. |
 
@@ -30,7 +29,7 @@ You need Swift 6.4 and the matching Swift SDK for WebAssembly (see [WorkerKit's 
 
 ```bash
 swift test --build-system native     # MailCore and JMAP, natively
-Scripts/build.sh                     # build/worker/{index.mjs,worker.mjs,WorkerKit.wasm}
+Scripts/build.sh                     # build/worker/{worker.mjs,WorkerKit.wasm}
 npm ci && npm run test:e2e           # the built worker under wrangler dev
 ```
 
@@ -82,4 +81,3 @@ Known gaps: `/queryChanges` returns `cannotCalculateChanges`, `Email/copy` isn't
 - Passwords are stored as PBKDF2-SHA256 hashes (100,000 iterations, the Workers maximum) with a random salt. Tokens are stored only as SHA-256 hashes.
 - JMAP endpoints accept only `Authorization` credentials, never cookies, so allowing CORS from any origin can't be used against a signed-in browser. The web pages use `SameSite=Strict` cookies, check `Origin` on every POST, and send a strict CSP.
 - Downloads are served as attachments with `nosniff` and a sandboxing CSP.
-- The inbound path `/__flaremail/inbound` only accepts requests from the `email` handler, which marks them on the `env` object. An HTTP request can't set that marker.
