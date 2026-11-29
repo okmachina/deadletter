@@ -20,7 +20,9 @@ JMAP client ──HTTPS──▶ /jmap/api ──▶ MailboxObject(account) ─�
 | `Sources/MailCore` | RFC 5322/MIME parsing and composition (encoded-words, RFC 2231 parameters, quoted-printable, base64, charsets, addresses, dates). It doesn't use Foundation, which keeps the wasm small. |
 | `Sources/JMAP` | The JMAP server and the directory, written against small `SQLDatabase` / `BlobStore` / `MailTransport` protocols. |
 | `Sources/FlareMail` | The Worker: the `@Event(.fetch)` and `@Event(.email)` handlers, auth, the `MailboxObject` and `DirectoryObject` Durable Objects, R2/SQL/WebCrypto/`send_email` adapters, the pages. |
-| `Tests/MailCoreTests`, `Tests/JMAPTests` | Native tests. The JMAP tests run against real SQLite. |
+| `Clients/FlareMailKit` | A Foundation-based JMAP client package for the apps (sign-in, mailboxes, paging, search, flags, moves, sending, attachments). |
+| `Apps/FlareMail` | The Skip (iOS and Android) app's SwiftUI sources and setup steps. It is not built yet; see its README. |
+| `Tests/MailCoreTests`, `Tests/JMAPTests` | Native tests. The JMAP tests run against real SQLite, and `ClientTests` runs FlareMailKit against that server in process. |
 | `Tests/e2e` | Runs the built worker under `wrangler dev`: provisioning, inbound mail, JMAP, uploads, sending, tokens and the web pages. |
 
 ## Building and testing

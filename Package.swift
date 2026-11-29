@@ -17,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/sevki/WorkerKit.git", branch: "fix-email-rpc-calls"),
         .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", from: "0.59.0"),
         .package(url: "https://github.com/elementary-swift/elementary.git", from: "0.9.0"),
+        // The apps' JMAP client, tested here against the server.
+        .package(path: "Clients/FlareMailKit"),
     ],
     targets: [
         // RFC 5322 / MIME parsing and composition, without Foundation.
@@ -43,7 +45,11 @@ let package = Package(
         // SQLite for native tests of the JMAP server.
         .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"]), .brew(["sqlite"])]),
         .testTarget(name: "MailCoreTests", dependencies: ["MailCore"]),
-        .testTarget(name: "JMAPTests", dependencies: ["JMAP", "MailCore", "CSQLite"]),
+        // Also tests FlareMailKit against the real server, in process.
+        .testTarget(
+            name: "JMAPTests",
+            dependencies: ["JMAP", "MailCore", "CSQLite", .product(name: "FlareMailKit", package: "FlareMailKit")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
