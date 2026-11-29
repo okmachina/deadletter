@@ -1,0 +1,45 @@
+// flaremail on Cloudflare Workers.
+//
+// `Scripts/build.sh` writes build/worker/ (worker.mjs, WorkerKit.wasm and
+// this repo's JavaScript/index.mjs); `no_bundle` uploads those files as-is.
+//
+// Before the first deploy:
+//   wrangler r2 bucket create flaremail-mail
+//   wrangler secret put ADMIN_TOKEN          (at least 16 characters)
+// then, for each domain, enable Email Routing and add a catch-all rule
+// that sends to this worker (see README.md).
+{
+  "name": "flaremail",
+  "main": "build/worker/index.mjs",
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "build/worker",
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.mjs"] },
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }
+  ],
+  "compatibility_date": "2026-01-01",
+  "vars": {
+    // The public origin, used in the JMAP session's URLs. Defaults to the
+    // request's own origin when unset.
+    // "PUBLIC_URL": "https://mail.example.com"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "MAILBOXES", "class_name": "MailboxObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["MailboxObject", "DirectoryObject"] }
+  ],
+  "r2_buckets": [
+    { "binding": "MAIL", "bucket_name": "flaremail-mail" }
+  ],
+  // Outbound mail. Without Cloudflare Email Sending, the binding can only
+  // send to verified destination addresses of your account.
+  "send_email": [
+    { "name": "SEND_EMAIL" }
+  ],
+  "observability": { "enabled": true }
+}

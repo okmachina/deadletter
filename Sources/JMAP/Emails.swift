@@ -336,6 +336,10 @@ extension MailAccount {
             }
         }
         if orderTerms.isEmpty { orderTerms.append("e.received_at DESC") }
+        // Times have one-second resolution: break ties by arrival order, in
+        // the direction of the first comparator.
+        let firstAscending = arguments["sort"]?.array?.first?["isAscending"]?.bool ?? false
+        orderTerms.append("e.created \(firstAscending ? "ASC" : "DESC")")
         orderTerms.append("e.id DESC")
 
         let rows = try db.execute(

@@ -148,6 +148,21 @@ func message(subject: String, from: String = "alice@example.org", messageID: Str
         #expect(counts["totalThreads"] == 2)
     }
 
+    @Test func sameSecondArrivalsKeepTheirOrder() async throws {
+        let fixture = try Fixture()
+        for index in 0..<5 {
+            try await fixture.account.deliver(message(subject: "n\(index)", messageID: "same\(index)@example.org"))
+        }
+        let responses = try await fixture.request([
+            ["Email/query", ["accountId": "acc1", "sort": [["property": "receivedAt", "isAscending": true]]], "q"],
+            ["Email/get", ["accountId": "acc1", "#ids": ["resultOf": "q", "name": "Email/query", "path": "/ids"], "properties": ["subject"]], "g"],
+        ])
+        let subjects = responses[1].array![1]["list"]!.array!.compactMap { $0["subject"]?.string }
+        #expect(subjects == ["n0", "n1", "n2", "n3", "n4"])
+        let newestFirst = try await fixture.call("Email/query", [:])["ids"]!.array!
+        #expect(newestFirst.first == responses[0].array![1]["ids"]!.array!.last)
+    }
+
     @Test func bodyValuesAndHeaders() async throws {
         let fixture = try Fixture()
         let id = try await fixture.account.deliver(Array(MIMETestsMessage.raw.utf8))

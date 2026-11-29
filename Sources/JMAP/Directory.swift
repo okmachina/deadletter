@@ -35,7 +35,7 @@ public final class Directory {
     public struct DirectoryError: Error, CustomStringConvertible {
         public var status: Int
         public var description: String
-        init(_ status: Int, _ description: String) {
+        public init(_ status: Int, _ description: String) {
             self.status = status
             self.description = description
         }
@@ -288,6 +288,15 @@ public final class Directory {
 
     public func revokeToken(hash: String) throws {
         try db.execute("DELETE FROM tokens WHERE hash = ?", .text(hash))
+    }
+
+    /// Revokes `address`'s token whose listed id (a hash prefix) is `id`.
+    public func revokeToken(id: String, address: String) throws {
+        guard id.count >= 12, id.allSatisfy({ $0.isHexDigit }) else { throw DirectoryError(400, "Invalid token id") }
+        try db.execute(
+            "DELETE FROM tokens WHERE address = ? AND substr(hash, 1, ?) = ?",
+            .text(address.asciiLowercased), .int(Int64(id.count)), .text(id)
+        )
     }
 
     public func tokens(_ address: String) throws -> [JSON] {

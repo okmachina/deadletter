@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    name: Swift tests and worker build
+    runs-on: ubuntu-24.04
+    container: swift:6.4-noble
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SQLite (for the JMAP tests) and curl
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends libsqlite3-dev curl ca-certificates
+
+      # --build-system native: SwiftPM 6.4's default swiftbuild backend
+      # crashes during planning on Linux (see WorkerKit's CI).
+      - name: swift test
+        run: swift test --build-system native
+
+      - name: Install the Swift SDK for WebAssembly
+        env:
+          SWIFT_RELEASE_TAG: swift-6.4.0-RELEASE
+        run: |
+          tag="$SWIFT_RELEASE_TAG"
+          lower=$(echo "$tag" | tr '[:upper:]' '[:lower:]')
+          curl -fsSL -o /tmp/wasm-sdk.artifactbundle.tar.gz \
+            "https://download.swift.org/${lower}/wasm-sdk/${tag}/${tag}_wasm.artifactbundle.tar.gz"
+          swift sdk install /tmp/wasm-sdk.artifactbundle.tar.gz
+
+      - name: Build the worker
+        run: Scripts/build.sh -c release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker
+          path: build/worker
+          if-no-files-found: error
+
+  e2e:
+    name: End-to-end (wrangler dev)
+    needs: swift
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker
+          path: build/worker
+      - run: npm run test:e2e
+
+  deploy:
+    name: Deploy to Cloudflare Workers
+    needs: [swift, e2e]
+    # Set the repository variable CLOUDFLARE_DEPLOY_ENABLED=true and the
+    # CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID secrets to deploy main.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker
+          path: build/worker
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.160.1"
