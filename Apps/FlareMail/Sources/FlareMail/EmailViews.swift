@@ -120,7 +120,12 @@ struct EmailView: View {
                     Text(detail.sentAt ?? detail.summary.receivedAt, format: .dateTime)
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
+                    #if os(Android)
+                    // SkipFuseUI has no textSelection; Compose text isn't selectable by default.
+                    Text(detail.textBody)
+                    #else
                     Text(detail.textBody).textSelection(.enabled)
+                    #endif
                     if !detail.attachments.isEmpty {
                         Divider()
                         ForEach(detail.attachments) { attachment in
