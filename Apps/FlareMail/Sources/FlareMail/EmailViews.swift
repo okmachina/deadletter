@@ -7,7 +7,7 @@ struct EmailListView: View {
     let model: AppModel
     let mailbox: Mailbox
     let compose: (Draft) -> Void
-    @State private var searchText = ""
+    @State var searchText = ""
 
     var body: some View {
         List {
@@ -105,9 +105,9 @@ struct EmailView: View {
     let model: AppModel
     let summary: EmailSummary
     let compose: (Draft) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var detail: EmailDetail?
-    @State private var savedFile: URL?
+    @Environment(\.dismiss) var dismiss
+    @State var detail: EmailDetail?
+    @State var savedFile: URL?
 
     var body: some View {
         ScrollView {

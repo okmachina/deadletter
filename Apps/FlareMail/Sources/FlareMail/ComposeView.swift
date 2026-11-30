@@ -5,12 +5,13 @@ import FlareMailKit
 /// Writes and sends a message (new, or a reply prepared by `Draft.reply`).
 struct ComposeView: View {
     let model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var to: String
-    @State private var cc: String
-    @State private var subject: String
-    @State private var bodyText: String
-    @State private var isSending = false
+    // Not private: Skip Fuse bridges view state to Compose.
+    @Environment(\.dismiss) var dismiss
+    @State var to: String
+    @State var cc: String
+    @State var subject: String
+    @State var bodyText: String
+    @State var isSending = false
     private let original: Draft
 
     init(model: AppModel, draft: Draft) {
