@@ -1,0 +1,4 @@
+# Skip Fuse: this module is compiled natively for Android, so it can use
+# FlareMailKit (plain Swift, Foundation, actors) directly.
+skip:
+  mode: 'native'

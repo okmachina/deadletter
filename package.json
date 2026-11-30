@@ -1,0 +1,14 @@
+{
+  "name": "flaremail",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "Scripts/build.sh",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test:e2e": "node --test --test-concurrency=1 Tests/e2e/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.160.1"
+  }
+}
