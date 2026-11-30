@@ -4,7 +4,7 @@ import FlareMailKit
 /// The app's top-level view: sign-in, or the mailbox browser.
 /// The generated `ContentView` shows this.
 struct RootView: View {
-    @State private var model = AppModel()
+    @State var model = AppModel()
 
     var body: some View {
         Group {
@@ -28,9 +28,9 @@ struct RootView: View {
 
 struct SignInView: View {
     let model: AppModel
-    @State private var server = ""
-    @State private var username = ""
-    @State private var password = ""
+    @State var server = ""
+    @State var username = ""
+    @State var password = ""
 
     var body: some View {
         NavigationStack {
@@ -76,8 +76,8 @@ struct SignInView: View {
 /// Mailboxes, then the selected mailbox's messages, then a message.
 struct MailView: View {
     let model: AppModel
-    @State private var path: [Route] = []
-    @State private var composing: Draft?
+    @State var path: [Route] = []
+    @State var composing: Draft?
 
     enum Route: Hashable {
         case mailbox(Mailbox)

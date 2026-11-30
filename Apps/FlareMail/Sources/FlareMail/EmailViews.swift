@@ -7,7 +7,7 @@ struct EmailListView: View {
     let model: AppModel
     let mailbox: Mailbox
     let compose: (Draft) -> Void
-    @State private var searchText = ""
+    @State var searchText = ""
 
     var body: some View {
         List {
@@ -105,9 +105,9 @@ struct EmailView: View {
     let model: AppModel
     let summary: EmailSummary
     let compose: (Draft) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var detail: EmailDetail?
-    @State private var savedFile: URL?
+    @Environment(\.dismiss) var dismiss
+    @State var detail: EmailDetail?
+    @State var savedFile: URL?
 
     var body: some View {
         ScrollView {
@@ -120,7 +120,12 @@ struct EmailView: View {
                     Text(detail.sentAt ?? detail.summary.receivedAt, format: .dateTime)
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
+                    #if os(Android)
+                    // SkipFuseUI has no textSelection; Compose text isn't selectable by default.
+                    Text(detail.textBody)
+                    #else
                     Text(detail.textBody).textSelection(.enabled)
+                    #endif
                     if !detail.attachments.isEmpty {
                         Divider()
                         ForEach(detail.attachments) { attachment in

@@ -1,0 +1,63 @@
+name: App
+
+# Builds the Skip (iOS and Android) app: generates its project with
+# `skip init` (Apps/FlareMail/Scripts/generate.sh), then builds the iOS app
+# for the simulator with xcodebuild and the Android app with `skip export`.
+on:
+  push:
+    branches: [main]
+    paths: ["Apps/**", "Clients/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["Apps/**", "Clients/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Skip app (iOS and Android)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      # Skip, Gradle, the Android SDK and (for Fuse) the Swift SDK for Android.
+      - uses: skiptools/actions/setup-skip@v1
+        with:
+          install-swift-android-sdk: 'true'
+
+      - name: Generate the project
+        run: Apps/FlareMail/Scripts/generate.sh
+
+      - name: Build for iOS (simulator)
+        working-directory: Apps/flaremail-app
+        run: |
+          xcodebuild -list -workspace Project.xcworkspace
+          scheme=$(xcodebuild -list -json -workspace Project.xcworkspace | python3 -c 'import json, sys; s = json.load(sys.stdin)["workspace"]["schemes"]; print(next((x for x in s if "FlareMail" in x and "Tests" not in x), s[0]))')
+          echo "Building scheme $scheme"
+          xcodebuild build \
+            -workspace Project.xcworkspace -scheme "$scheme" \
+            -destination 'generic/platform=iOS Simulator' \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build for Android
+        working-directory: Apps/flaremail-app
+        run: skip export --debug -d ../../build/app-export --verbose
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flaremail-app
+          path: |
+            build/app-export
+            Apps/flaremail-app
+            !Apps/flaremail-app/.build
+          if-no-files-found: warn
