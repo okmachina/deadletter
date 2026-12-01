@@ -137,6 +137,19 @@ test("inbound mail is delivered, including to aliases and subaddresses", async (
   assert.match(emails[0].bodyValues[part].value, /Ünïcödé/);
 });
 
+test("Email/queryChanges reports deliveries since a query state", async () => {
+  const accountId = session.primaryAccounts["urn:ietf:params:jmap:mail"];
+  const [[, before]] = await jmap(jane, [["Email/query", { accountId }, "q"]]);
+  assert.equal(before.canCalculateChanges, true);
+  assert.ok((await sendInbound("alice@example.org", "jane@example.com", message("QueryChanges probe", "qc-e2e@example.org"))).ok);
+  const [[, changes]] = await jmap(jane, [["Email/queryChanges", { accountId, sinceQueryState: before.queryState }, "c"]]);
+  assert.equal(changes.removed.length, 0);
+  assert.equal(changes.added.length, 1);
+  assert.equal(changes.total, before.total + 1);
+  const [[, got]] = await jmap(jane, [["Email/get", { accountId, ids: changes.added, properties: ["subject"] }, "g"]]);
+  assert.equal(got.list[0].subject, "QueryChanges probe");
+});
+
 test("uploads and downloads blobs", async () => {
   const accountId = session.primaryAccounts["urn:ietf:params:jmap:mail"];
   const upload = await fetch(`${BASE}/jmap/upload/${accountId}/`, {

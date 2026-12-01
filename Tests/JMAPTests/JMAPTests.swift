@@ -338,6 +338,318 @@ func message(subject: String, from: String = "alice@example.org", messageID: Str
     }
 }
 
+@Suite struct QueryChangesTests {
+    @Test func emailQueryChangesBasic() async throws {
+        let fixture = try Fixture()
+        let inbox = try fixture.mailbox("inbox"), archive = try fixture.mailbox("archive")
+        let s0 = fixture.account.state
+
+        let a = try await fixture.account.deliver(message(subject: "First", messageID: "qc-a@x.org"))
+        let s1 = fixture.account.state
+        let b = try await fixture.account.deliver(message(subject: "Second", messageID: "qc-b@x.org"))
+        let s2 = fixture.account.state
+
+        // B arrived after s1; A is unchanged since s0.
+        let sinceS1 = try await fixture.call("Email/queryChanges", ["sinceQueryState": .string(s1)])
+        #expect(Set(sinceS1["added"]?.strings ?? []) == [b])
+        #expect(sinceS1["removed"]?.array?.isEmpty == true)
+        #expect(sinceS1["total"] == 2)
+        #expect(sinceS1["newState"] == .string(s2))
+        #expect(sinceS1["hasMoreChanges"] == false)
+        let sinceS0 = try await fixture.call("Email/queryChanges", ["sinceQueryState": "0"])
+        #expect(Set(sinceS0["added"]?.strings ?? []) == [a, b])
+
+        // Move A to Archive and destroy B.
+        _ = try await fixture.call("Email/set", ["update": [
+            .init(a): ["mailboxIds/\(inbox)": nil, "mailboxIds/\(archive)": true, "keywords/$seen": true],
+        ]])
+        _ = try await fixture.call("Email/set", ["destroy": [.string(b)]])
+
+        // From s2, in the Inbox both are gone; overall only B is gone.
+        let inboxChanges = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s2), "filter": ["inMailbox": .string(inbox)],
+        ])
+        #expect(Set(inboxChanges["removed"]?.strings ?? []) == [a, b])
+        #expect(inboxChanges["total"] == 0)
+        let allChanges = try await fixture.call("Email/queryChanges", ["sinceQueryState": .string(s2)])
+        #expect(Set(allChanges["removed"]?.strings ?? []) == [b])
+        #expect(allChanges["total"] == 1)
+        // B was created and destroyed after s1: net, nothing changed.
+        let netS1 = try await fixture.call("Email/queryChanges", ["sinceQueryState": .string(s1)])
+        #expect(netS1["added"]?.array?.isEmpty == true)
+        #expect(netS1["removed"]?.array?.isEmpty == true)
+        #expect(netS1["total"] == 1)
+        _ = s0
+    }
+
+    @Test func emailQueryChangesMembershipChangeRemoval() async throws {
+        // The case a created/destroyed approximation misses: an email that
+        // leaves a filtered mailbox without being destroyed.
+        let fixture = try Fixture()
+        let inbox = try fixture.mailbox("inbox"), archive = try fixture.mailbox("archive")
+        let a = try await fixture.account.deliver(message(subject: "Mover", messageID: "qc-m@x.org"))
+        let s0 = fixture.account.state
+
+        let archived = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s0), "filter": ["inMailbox": .string(archive)],
+        ])
+        #expect(archived["added"]?.array?.isEmpty == true)
+
+        _ = try await fixture.call("Email/set", ["update": [
+            .init(a): ["mailboxIds/\(inbox)": nil, "mailboxIds/\(archive)": true],
+        ]])
+        let movedIn = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s0), "filter": ["inMailbox": .string(archive)],
+        ])
+        #expect(movedIn["added"] == [.string(a)])
+        let s1 = fixture.account.state
+
+        _ = try await fixture.call("Email/set", ["update": [
+            .init(a): ["mailboxIds/\(archive)": nil, "mailboxIds/\(inbox)": true],
+        ]])
+        let movedOut = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s1), "filter": ["inMailbox": .string(archive)],
+        ])
+        #expect(movedOut["removed"] == [.string(a)])
+        #expect(movedOut["total"] == 0)
+    }
+
+    @Test func emailQueryChangesKeywordAndTextFilters() async throws {
+        let fixture = try Fixture()
+        let a = try await fixture.account.deliver(
+            message(subject: "Quarterly report", messageID: "qc-t@x.org", body: "Numbers inside")
+        )
+        let s0 = fixture.account.state
+
+        // A text match survives destroy: the snapshot keeps `search`.
+        _ = try await fixture.call("Email/set", ["destroy": [.string(a)]])
+        let textChanges = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s0), "filter": ["text": "report"],
+        ])
+        #expect(textChanges["removed"] == [.string(a)])
+        #expect(textChanges["total"] == 0)
+
+        // Keyword membership flips both ways.
+        let b = try await fixture.account.deliver(message(subject: "Flagged", messageID: "qc-k@x.org"))
+        let s1 = fixture.account.state
+        _ = try await fixture.call("Email/set", ["update": [.init(b): ["keywords/$flagged": true]]])
+        let flagged = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s1), "filter": ["hasKeyword": "$flagged"],
+        ])
+        #expect(flagged["added"] == [.string(b)])
+        let s2 = fixture.account.state
+        _ = try await fixture.call("Email/set", ["update": [.init(b): ["keywords/$flagged": nil]]])
+        let unflagged = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s2), "filter": ["hasKeyword": "$flagged"],
+        ])
+        #expect(unflagged["removed"] == [.string(b)])
+    }
+
+    @Test func emailQueryChangesMaxChangesAndNoSplit() async throws {
+        let fixture = try Fixture()
+        let inbox = try fixture.mailbox("inbox"), archive = try fixture.mailbox("archive")
+        let s0 = fixture.account.state
+        let a = try await fixture.account.deliver(message(subject: "One", messageID: "qc-1@x.org"))
+        let b = try await fixture.account.deliver(message(subject: "Two", messageID: "qc-2@x.org"))
+        let c = try await fixture.account.deliver(message(subject: "Three", messageID: "qc-3@x.org"))
+
+        let page1 = try await fixture.call("Email/queryChanges", ["sinceQueryState": .string(s0), "maxChanges": 2])
+        #expect(page1["added"] == [.string(a), .string(b)])
+        #expect(page1["hasMoreChanges"] == true)
+        let newState = try #require(page1["newState"]?.string)
+        let page2 = try await fixture.call("Email/queryChanges", ["sinceQueryState": .string(newState)])
+        #expect(page2["added"] == [.string(c)])
+        #expect(page2["hasMoreChanges"] == false)
+
+        // One Email/set moves both A and B at a single modseq: maxChanges=1
+        // must not split them — both are reported, with hasMoreChanges false.
+        let s1 = fixture.account.state
+        _ = try await fixture.call("Email/set", ["update": [
+            .init(a): ["mailboxIds/\(inbox)": nil, "mailboxIds/\(archive)": true],
+            .init(b): ["mailboxIds/\(inbox)": nil, "mailboxIds/\(archive)": true],
+        ]])
+        let moved = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s1), "filter": ["inMailbox": .string(inbox)], "maxChanges": 1,
+        ])
+        #expect(Set(moved["removed"]?.strings ?? []) == [a, b])
+        #expect(moved["hasMoreChanges"] == false)
+    }
+
+    @Test func emailQueryChangesCollapseThreads() async throws {
+        let fixture = try Fixture()
+        let s0 = fixture.account.state
+        let a = try await fixture.account.deliver(message(subject: "First", messageID: "qc-c1@x.org"))
+        let b = try await fixture.account.deliver(
+            message(subject: "Re: First", messageID: "qc-c2@x.org", inReplyTo: "qc-c1@x.org", body: "Reply")
+        )
+        let c = try await fixture.account.deliver(message(subject: "Other", messageID: "qc-c3@x.org"))
+
+        // Collapsed: the reply B represents its thread, C its own.
+        let collapsed = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s0), "collapseThreads": true,
+        ])
+        #expect(Set(collapsed["added"]?.strings ?? []) == [b, c])
+        #expect(collapsed["total"] == 2)
+        let s1 = fixture.account.state
+
+        // Destroying the representative promotes A in its place.
+        _ = try await fixture.call("Email/set", ["destroy": [.string(b)]])
+        let promoted = try await fixture.call("Email/queryChanges", [
+            "sinceQueryState": .string(s1), "collapseThreads": true,
+        ])
+        #expect(promoted["added"] == [.string(a)])
+        #expect(promoted["removed"] == [.string(b)])
+        #expect(promoted["total"] == 2)
+    }
+
+    @Test func emailQueryChangesCannotCalculate() async throws {
+        let fixture = try Fixture()
+        _ = try await fixture.account.deliver(message(subject: "Hi", messageID: "qc-e@x.org"))
+        for since in ["999999", "-1", "not-a-state"] {
+            let responses = try await fixture.request([
+                ["Email/queryChanges", ["accountId": "acc1", "sinceQueryState": .string(since)], "c"],
+            ])
+            #expect(responses[0].array?[0].string == "error", "\(since): \(responses)")
+            #expect(responses[0].array?[1]["type"] == "cannotCalculateChanges")
+        }
+        // Missing sinceQueryState is invalidArguments, not cannotCalculate.
+        let missing = try await fixture.request([
+            ["Email/queryChanges", ["accountId": "acc1"], "c"],
+        ])
+        #expect(missing[0].array?[1]["type"] == "invalidArguments")
+    }
+
+    @Test func emailFilterEvaluatorAgreesWithQuery() async throws {
+        let fixture = try Fixture()
+        let inbox = try fixture.mailbox("inbox")
+        let a = try await fixture.account.deliver(message(subject: "Alpha", messageID: "qc-f1@x.org", body: "hello world"))
+        let b = try await fixture.account.deliver(
+            message(subject: "Re: Alpha", messageID: "qc-f2@x.org", inReplyTo: "qc-f1@x.org", body: "reply here")
+        )
+        let c = try await fixture.account.deliver(
+            message(subject: "Beta", from: "bob@x.org", messageID: "qc-f3@x.org", body: "Pizza 100%")
+        )
+        _ = try await fixture.call("Email/set", ["update": [.init(a): ["keywords/$seen": true]]])
+        let since = Int64(fixture.account.state) ?? 0
+
+        let filters: [JSON] = [
+            ["inMailbox": .string(inbox)],
+            ["hasKeyword": "$seen"],
+            ["notKeyword": "$seen"],
+            ["text": "pizza"],
+            ["subject": "alpha"],
+            ["from": "bob@"],
+            ["operator": "OR", "conditions": [["subject": "beta"], ["subject": "alpha"]]],
+            ["operator": "NOT", "conditions": [["subject": "beta"]]],
+            ["before": "2026-11-29T00:00:00Z"],
+            ["after": "2026-12-01T00:00:00Z"],
+            ["minSize": 100000],
+            ["hasAttachment": false],
+            ["header": ["Message-ID", "qc-f1@x.org"]],
+            ["allInThreadHaveKeyword": "$seen"],
+            ["someInThreadHaveKeyword": "$seen"],
+            ["noneInThreadHaveKeyword": "$seen"],
+        ]
+        let allIDs = try await fixture.call("Email/query", [:])["ids"]!.array!.compactMap { $0.string }
+        for filter in filters {
+            let queried = try await fixture.call("Email/query", ["filter": filter])["ids"]!.array!.compactMap { $0.string }
+            var evaluated: [String] = []
+            for id in allIDs {
+                guard let view = try fixture.account.emailView(id: id) else { continue }
+                if try fixture.account.emailMatchesFilter(filter, view, since: since) { evaluated.append(id) }
+            }
+            #expect(Set(queried) == Set(evaluated), "filter \(filter.serialized()): query \(queried) vs evaluator \(evaluated)")
+        }
+        _ = b
+        _ = c
+    }
+
+    @Test func mailboxQueryChanges() async throws {
+        let fixture = try Fixture()
+        // The initial mailboxes are journaled, so state "0" reconstructs.
+        let fromZero = try await fixture.call("Mailbox/queryChanges", ["sinceQueryState": "0"])
+        #expect(fromZero["added"]?.array?.count == 6)
+        #expect(fromZero["total"] == 6)
+
+        let s0 = fixture.account.state
+        let created = try await fixture.call("Mailbox/set", ["create": ["p": ["name": "Projects"]]])
+        let project = try #require(created["created"]?["p"]?["id"]?.string)
+        let added = try await fixture.call("Mailbox/queryChanges", ["sinceQueryState": .string(s0)])
+        #expect(added["added"] == [.string(project)])
+        #expect(added["total"] == 7)
+        let s1 = fixture.account.state
+
+        // A rename flips filter membership via the snapshot, not the row.
+        _ = try await fixture.call("Mailbox/set", ["update": [.init(project): ["name": "Work"]]])
+        let renamedIn = try await fixture.call("Mailbox/queryChanges", [
+            "sinceQueryState": .string(s1), "filter": ["name": "work"],
+        ])
+        #expect(renamedIn["added"] == [.string(project)])
+        let renamedOut = try await fixture.call("Mailbox/queryChanges", [
+            "sinceQueryState": .string(s1), "filter": ["name": "projects"],
+        ])
+        #expect(renamedOut["removed"] == [.string(project)])
+
+        // Destroyed after s1: gone from s1's view, net nothing from s0.
+        let s2 = fixture.account.state
+        _ = try await fixture.call("Mailbox/set", ["destroy": [.string(project)]])
+        let destroyed = try await fixture.call("Mailbox/queryChanges", ["sinceQueryState": .string(s2)])
+        #expect(destroyed["removed"] == [.string(project)])
+        let net = try await fixture.call("Mailbox/queryChanges", ["sinceQueryState": .string(s0)])
+        #expect(net["added"]?.array?.isEmpty == true)
+        #expect(net["removed"]?.array?.isEmpty == true)
+
+        // An untouched filter sees nothing.
+        let untouched = try await fixture.call("Mailbox/queryChanges", [
+            "sinceQueryState": .string(s0), "filter": ["role": "inbox"],
+        ])
+        #expect(untouched["added"]?.array?.isEmpty == true)
+        #expect(untouched["removed"]?.array?.isEmpty == true)
+        #expect(untouched["total"] == 1)
+    }
+
+    @Test func submissionQueryChanges() async throws {
+        let fixture = try Fixture()
+        let drafts = try fixture.mailbox("drafts")
+        let identity = try await fixture.call("Identity/get", [:])["list"]!.array![0]["id"]!.string!
+        let s0 = fixture.account.state
+        let responses = try await fixture.request([
+            ["Email/set", ["accountId": "acc1", "create": ["d": [
+                "mailboxIds": [.init(drafts): true],
+                "from": [["email": "jane@example.com"]], "to": [["email": "bob@example.org"]],
+                "subject": "To send",
+                "bodyValues": ["t": ["value": "x"]], "textBody": [["partId": "t"]],
+            ]]], "e"],
+            ["EmailSubmission/set", ["accountId": "acc1",
+                "create": ["s": ["identityId": .string(identity), "emailId": "#d"]]], "s"],
+        ])
+        let submission = try #require(responses[1].array?[1]["created"]?["s"]?["id"]?.string)
+        let added = try await fixture.call("EmailSubmission/queryChanges", ["sinceQueryState": .string(s0)])
+        #expect(added["added"] == [.string(submission)])
+        #expect(added["total"] == 1)
+        let filtered = try await fixture.call("EmailSubmission/queryChanges", [
+            "sinceQueryState": .string(s0), "filter": ["undoStatus": "final"],
+        ])
+        #expect(filtered["added"] == [.string(submission)])
+
+        let s1 = fixture.account.state
+        _ = try await fixture.call("EmailSubmission/set", ["destroy": [.string(submission)]])
+        let destroyed = try await fixture.call("EmailSubmission/queryChanges", ["sinceQueryState": .string(s1)])
+        #expect(destroyed["removed"] == [.string(submission)])
+        let net = try await fixture.call("EmailSubmission/queryChanges", ["sinceQueryState": .string(s0)])
+        #expect(net["added"]?.array?.isEmpty == true)
+        #expect(net["removed"]?.array?.isEmpty == true)
+    }
+
+    @Test func queryResponsesAdvertiseCanCalculateChanges() async throws {
+        let fixture = try Fixture()
+        _ = try await fixture.account.deliver(message(subject: "Hi", messageID: "qc-g@x.org"))
+        #expect(try await fixture.call("Email/query", [:])["canCalculateChanges"] == true)
+        #expect(try await fixture.call("Mailbox/query", [:])["canCalculateChanges"] == true)
+        #expect(try await fixture.call("EmailSubmission/query", [:])["canCalculateChanges"] == true)
+    }
+}
+
 @Suite struct DirectoryTests {
     @Test func routing() throws {
         let directory = try Directory(db: SQLiteDatabase(), environment: Environment(now: { 1_000 }, randomID: { "r" }))
