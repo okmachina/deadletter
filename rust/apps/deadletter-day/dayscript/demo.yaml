@@ -1,0 +1,34 @@
+# A deterministic walkthrough against the mock backend (no server):
+# day launch -t linux-gtk --script dayscript/demo.yaml --env DEADLETTER_MOCK=1
+# It signs in, watches the mock poll deliver a live update, searches for
+# it, then composes and sends a message.
+flow:
+  - wait_for: { id: sign_in_title }
+  - tap: { id: sign_in_button }
+  - wait_for: { id: message_list }
+  - assert_visible: { id: mailbox_row }
+
+  # The mock poll delivers a live update ~2 s after sign-in.
+  - pause: { secs: 3 }
+  - input: { id: search_field, text: "Live update" }
+  - assert_missing: { id: mail_empty }
+  - input: { id: search_field, text: "" }
+
+  # Open a message: the detail shows its subject and body. A synthetic
+  # `tap` does not select a GTK list row, so the walkthrough selects by
+  # index (mock-live is 0, mock-1 is 1).
+  - select: { id: message_list, index: 1 }
+  - wait_for: { id: detail_subject }
+  - assert_text: { id: detail_subject, text: "Welcome to Deadletter" }
+  - assert_visible: { id: detail_body }
+
+  - navigate: { route: compose }
+  - wait_for: { id: compose_to }
+  - input: { id: compose_to, text: "alice@example.org" }
+  - input: { id: compose_subject, text: "Hello from the walkthrough" }
+  - input: { id: compose_body, text: "Testing compose." }
+  - tap: { id: compose_send }
+  - wait_for: { id: message_list }
+  - assert_text: { id: mail_status, key: sent }
+  - a11y_audit: {}
+  - screenshot: mail

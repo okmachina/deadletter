@@ -1,0 +1,24 @@
+[package]
+name = "deadletter-client"
+version = "0.1.0"
+edition = "2021"
+description = "Thin deadletter layer over the jmap-client crate (JMAP for the Day app)"
+license = "MPL-2.0"
+
+[dependencies]
+# Stalwart's jmap-client (Apache-2.0 OR MIT), blocking API only: the Day app
+# is native, and the crate is not wasm-compatible (reqwest + tokio), so the
+# worker never depends on it.
+jmap-client = { version = "0.4.5", default-features = false, features = ["blocking"] }
+# A second, minimal transport for the one call jmap-client cannot make
+# against our server: Email/queryChanges. See client.rs for why.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+# Live tests talk to a real server; see tests/live.rs.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json"] }
+serde_json = "1"
