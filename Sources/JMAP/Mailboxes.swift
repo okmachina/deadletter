@@ -95,6 +95,12 @@ extension MailAccount {
     }
 
     func mailboxQuery(_ arguments: [String: JSON]) throws -> JSON {
+        let ids = try mailboxQueryIDs(arguments).map(\.id)
+        return try queryResponse(ids, arguments: arguments, canCalculate: true)
+    }
+
+    /// The Mailbox/query result as ordered rows, before position/limit paging.
+    func mailboxQueryIDs(_ arguments: [String: JSON]) throws -> [MailboxRow] {
         var rows = try mailboxRows()
         if let filter = arguments["filter"], !filter.isNull {
             rows = try rows.filter { try mailboxMatches($0, filter) }
@@ -122,11 +128,10 @@ extension MailAccount {
             ordered += rows.filter { row in !ordered.contains { $0.id == row.id } }
             rows = ordered
         }
-        let ids = rows.map(\.id)
-        return try queryResponse(ids, arguments: arguments)
+        return rows
     }
 
-    private func mailboxMatches(_ row: MailboxRow, _ filter: JSON) throws -> Bool {
+    func mailboxMatches(_ row: MailboxRow, _ filter: JSON) throws -> Bool {
         if let op = filter["operator"]?.string, let conditions = filter["conditions"]?.array {
             let results = try conditions.map { try mailboxMatches(row, $0) }
             switch op {
@@ -151,7 +156,9 @@ extension MailAccount {
     }
 
     /// The common `/query` response: position, anchor and limit over `ids`.
-    func queryResponse(_ ids: [String], arguments: [String: JSON], collapse: Bool = false) throws -> JSON {
+    /// `canCalculate` is true when `/queryChanges` can answer changes for
+    /// this query (see QueryChanges.swift).
+    func queryResponse(_ ids: [String], arguments: [String: JSON], collapse: Bool = false, canCalculate: Bool = false) throws -> JSON {
         var position = Int(arguments["position"]?.int ?? 0)
         if let anchor = arguments["anchor"]?.string {
             guard let index = ids.firstIndex(of: anchor) else { throw MethodError.anchorNotFound }
@@ -172,7 +179,7 @@ extension MailAccount {
         var response: [String: JSON] = [
             "accountId": .string(accountID),
             "queryState": .string(state),
-            "canCalculateChanges": false,
+            "canCalculateChanges": .bool(canCalculate),
             "position": .int(Int64(position)),
             "ids": JSON(slice),
         ]
@@ -320,6 +327,7 @@ extension MailAccount {
             .text(id), .text(name), SQLValue(parentID), SQLValue(role), .int(object["sortOrder"]?.int ?? 0),
             SQLValue(object["isSubscribed"]?.bool ?? true), .int(modseq), .int(modseq)
         )
+        try journal(type: "mailbox", id: id, kind: "created", snapshot: nil, modseq: modseq)
         return id
     }
 
@@ -351,6 +359,7 @@ extension MailAccount {
             }
         }
         try validateMailbox(name: row.name, parentID: row.parentID, role: row.role, excluding: id)
+        try journal(type: "mailbox", id: id, kind: "updated", snapshot: mailboxChangeSnapshot(row: rowData), modseq: modseq)
         try db.execute(
             "UPDATE mailboxes SET name = ?, parent_id = ?, role = ?, sort_order = ?, subscribed = ?, updated = ? WHERE id = ?",
             .text(row.name), SQLValue(row.parentID), SQLValue(row.role), .int(row.sortOrder), SQLValue(row.subscribed), .int(modseq), .text(id)
@@ -364,6 +373,8 @@ extension MailAccount {
         }
         let emails = try db.execute("SELECT email_id FROM email_mailboxes WHERE mailbox_id = ?", .text(id)).compactMap { $0["email_id"]?.text }
         if !emails.isEmpty && !removeEmails { throw SetError("mailboxHasEmail") }
+        let row = try db.execute("SELECT * FROM mailboxes WHERE id = ?", .text(id)).first ?? [:]
+        try journal(type: "mailbox", id: id, kind: "destroyed", snapshot: mailboxChangeSnapshot(row: row), modseq: modseq)
         try db.execute("DELETE FROM email_mailboxes WHERE mailbox_id = ?", .text(id))
         for emailID in emails {
             // An email in no other mailbox is destroyed with it.

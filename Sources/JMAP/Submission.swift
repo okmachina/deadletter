@@ -151,22 +151,15 @@ extension MailAccount {
     }
 
     func submissionQuery(_ arguments: [String: JSON]) throws -> JSON {
+        let rows = try submissionQueryRows(arguments)
+        return try queryResponse(rows.compactMap { $0["id"]?.text }, arguments: arguments, canCalculate: true)
+    }
+
+    /// The EmailSubmission/query result as rows, before position/limit paging.
+    func submissionQueryRows(_ arguments: [String: JSON]) throws -> [SQLRow] {
         var rows = try db.execute("SELECT * FROM submissions WHERE destroyed = 0 ORDER BY send_at DESC, id")
         if let filter = arguments["filter"]?.object {
-            rows = rows.filter { row in
-                for (key, value) in filter {
-                    switch key {
-                    case "identityIds": if !(value.strings ?? []).contains(row["identity_id"]?.text ?? "") { return false }
-                    case "emailIds": if !(value.strings ?? []).contains(row["email_id"]?.text ?? "") { return false }
-                    case "threadIds": if !(value.strings ?? []).contains(row["thread_id"]?.text ?? "") { return false }
-                    case "undoStatus": if value.string != row["undo_status"]?.text { return false }
-                    case "before": if let date = value.string.flatMap(MailDate.parseRFC3339), (row["send_at"]?.int ?? 0) >= date { return false }
-                    case "after": if let date = value.string.flatMap(MailDate.parseRFC3339), (row["send_at"]?.int ?? 0) < date { return false }
-                    default: return false
-                    }
-                }
-                return true
-            }
+            rows = rows.filter { submissionMatches($0, filter) }
         }
         if let sort = arguments["sort"]?.array?.first, let property = sort["property"]?.string {
             let ascending = sort["isAscending"]?.bool ?? true
@@ -178,7 +171,24 @@ extension MailAccount {
                 return ascending ? x < y : x > y
             }
         }
-        return try queryResponse(rows.compactMap { $0["id"]?.text }, arguments: arguments)
+        return rows
+    }
+
+    /// Whether a submission row matches a FilterCondition object. Used by
+    /// both /query and /queryChanges (on reconstructed rows).
+    func submissionMatches(_ row: SQLRow, _ filter: [String: JSON]) -> Bool {
+        for (key, value) in filter {
+            switch key {
+            case "identityIds": if !(value.strings ?? []).contains(row["identity_id"]?.text ?? "") { return false }
+            case "emailIds": if !(value.strings ?? []).contains(row["email_id"]?.text ?? "") { return false }
+            case "threadIds": if !(value.strings ?? []).contains(row["thread_id"]?.text ?? "") { return false }
+            case "undoStatus": if value.string != row["undo_status"]?.text { return false }
+            case "before": if let date = value.string.flatMap(MailDate.parseRFC3339), (row["send_at"]?.int ?? 0) >= date { return false }
+            case "after": if let date = value.string.flatMap(MailDate.parseRFC3339), (row["send_at"]?.int ?? 0) < date { return false }
+            default: return false
+            }
+        }
+        return true
     }
 
     func submissionSet(_ arguments: [String: JSON], context: RequestContext) async throws -> [(String, JSON)] {
@@ -206,10 +216,11 @@ extension MailAccount {
             let modseq = try bump()
             for rawID in ids {
                 guard let id = context.resolve(rawID),
-                      try !db.execute("SELECT 1 FROM submissions WHERE id = ? AND destroyed = 0", .text(id)).isEmpty else {
+                      let row = try db.execute("SELECT * FROM submissions WHERE id = ? AND destroyed = 0", .text(id)).first else {
                     notDestroyed[rawID] = SetError.notFound.json
                     continue
                 }
+                try journal(type: "submission", id: id, kind: "destroyed", snapshot: submissionChangeSnapshot(row: row), modseq: modseq)
                 try db.execute("UPDATE submissions SET destroyed = 1, updated = ? WHERE id = ?", .int(modseq), .text(id))
                 destroyed.append(id)
             }
@@ -322,6 +333,7 @@ extension MailAccount {
             .text(id), .text(identityID), .text(emailID), SQLValue(email["thread_id"]?.text), envelope.sql,
             .int(environment.now()), JSON.object(status).sql, .int(modseq), .int(modseq)
         )
+        try journal(type: "submission", id: id, kind: "created", snapshot: nil, modseq: modseq)
         return id
     }
 

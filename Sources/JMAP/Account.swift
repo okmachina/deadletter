@@ -42,7 +42,7 @@ public final class MailAccount: MethodHandler {
 
     // MARK: Schema
 
-    static let schemaVersion: Int64 = 1
+    static let schemaVersion: Int64 = 2
 
     private func migrate() throws {
         try db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -94,6 +94,17 @@ public final class MailAccount: MethodHandler {
               subject TEXT, text_body TEXT, html_body TEXT)
             """,
             "CREATE TABLE IF NOT EXISTS vacation_sent (address TEXT PRIMARY KEY, sent_at INTEGER NOT NULL)",
+            // The change journal for /queryChanges (RFC 8620 §5.5): one row
+            // per mutation, carrying the filter-relevant fields *before* the
+            // change, so a query result at an old state can be rebuilt.
+            // kind is 'created' (snapshot NULL), 'updated' or 'destroyed'.
+            """
+            CREATE TABLE IF NOT EXISTS changes_log (
+              seq INTEGER PRIMARY KEY, modseq INTEGER NOT NULL, type TEXT NOT NULL,
+              id TEXT NOT NULL, kind TEXT NOT NULL, snapshot TEXT)
+            """,
+            "CREATE INDEX IF NOT EXISTS changes_log_modseq ON changes_log(modseq, type)",
+            "CREATE INDEX IF NOT EXISTS changes_log_id ON changes_log(type, id, modseq)",
         ]
         for statement in statements {
             try db.execute(statement)
@@ -106,15 +117,24 @@ public final class MailAccount: MethodHandler {
                 ("Inbox", "inbox"), ("Drafts", "drafts"), ("Sent", "sent"),
                 ("Archive", "archive"), ("Junk", "junk"), ("Trash", "trash"),
             ].enumerated() {
+                let id = newID("m")
                 try db.execute(
                     "INSERT INTO mailboxes (id, name, role, sort_order, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
-                    .text(newID("m")), .text(name), .text(role), .int(Int64(index * 10)), .int(modseq), .int(modseq)
+                    .text(id), .text(name), .text(role), .int(Int64(index * 10)), .int(modseq), .int(modseq)
                 )
+                try journal(type: "mailbox", id: id, kind: "created", snapshot: nil, modseq: modseq)
             }
             try db.execute(
                 "INSERT INTO identities (id, name, email, may_delete, created, updated) VALUES (?, '', ?, 0, ?, ?)",
                 .text(newID("i")), .text(address), .int(modseq), .int(modseq)
             )
+            // The initial mailboxes are journaled, so even state "0" can be
+            // reconstructed: nothing existed yet, everything is added.
+            try db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('journal_start', '0')")
+        } else if version < 2 {
+            // An upgraded database has no journal for its past: states at or
+            // before the migration modseq cannot be reconstructed.
+            try db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('journal_start', ?)", .text(String(modseq)))
         }
         try db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)", .text(String(Self.schemaVersion)))
     }
@@ -128,6 +148,12 @@ public final class MailAccount: MethodHandler {
 
     /// The state string of every data type.
     public var state: String { String(modseq) }
+
+    /// The oldest state `/queryChanges` can reconstruct: states at or
+    /// before this predate the change journal.
+    var journalStart: Int64 {
+        (try? db.execute("SELECT value FROM meta WHERE key = 'journal_start'").first?["value"]?.int) ?? 0
+    }
 
     /// Advances and returns the modification sequence number.
     func bump() throws -> Int64 {
@@ -160,8 +186,9 @@ public final class MailAccount: MethodHandler {
         case "Mailbox/get": return [(name, try mailboxGet(arguments))]
         case "Mailbox/changes": return [(name, try changes(arguments, table: "mailboxes", extra: ["updatedProperties": .null]))]
         case "Mailbox/query": return [(name, try mailboxQuery(arguments))]
-        case "Mailbox/queryChanges", "Email/queryChanges", "EmailSubmission/queryChanges":
-            throw MethodError.cannotCalculateChanges
+        case "Mailbox/queryChanges": return [(name, try queryChanges(arguments, type: .mailbox))]
+        case "Email/queryChanges": return [(name, try queryChanges(arguments, type: .email))]
+        case "EmailSubmission/queryChanges": return [(name, try queryChanges(arguments, type: .submission))]
         case "Mailbox/set": return [(name, try mailboxSet(arguments, context: context))]
         case "Thread/get": return [(name, try threadGet(arguments))]
         case "Thread/changes": return [(name, try changes(arguments, table: "threads"))]
