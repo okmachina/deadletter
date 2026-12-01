@@ -137,6 +137,19 @@ test("inbound mail is delivered, including to aliases and subaddresses", async (
   assert.match(emails[0].bodyValues[part].value, /Ünïcödé/);
 });
 
+test("Email/queryChanges reports deliveries since a query state", async () => {
+  const accountId = session.primaryAccounts["urn:ietf:params:jmap:mail"];
+  const [[, before]] = await jmap(jane, [["Email/query", { accountId }, "q"]]);
+  assert.equal(before.canCalculateChanges, true);
+  assert.ok((await sendInbound("alice@example.org", "jane@example.com", message("QueryChanges probe", "qc-e2e@example.org"))).ok);
+  const [[, changes]] = await jmap(jane, [["Email/queryChanges", { accountId, sinceQueryState: before.queryState }, "c"]]);
+  assert.equal(changes.removed.length, 0);
+  assert.equal(changes.added.length, 1);
+  assert.equal(changes.total, before.total + 1);
+  const [[, got]] = await jmap(jane, [["Email/get", { accountId, ids: changes.added, properties: ["subject"] }, "g"]]);
+  assert.equal(got.list[0].subject, "QueryChanges probe");
+});
+
 test("uploads and downloads blobs", async () => {
   const accountId = session.primaryAccounts["urn:ietf:params:jmap:mail"];
   const upload = await fetch(`${BASE}/jmap/upload/${accountId}/`, {
@@ -221,6 +234,32 @@ test("web pages: sign in, account settings and admin", async () => {
   const adminCookie = adminLogin.headers.get("set-cookie").split(";")[0];
   const adminPage = await (await fetch(`${BASE}/admin`, { headers: { cookie: adminCookie } })).text();
   assert.match(adminPage, /hello@example\.com/);
+});
+
+test("full-text search finds words and ranks by relevance", async () => {
+  const accountId = session.primaryAccounts["urn:ietf:params:jmap:mail"];
+  const ftsMessage = (subject, messageId, body) => [
+    "From: Alice <alice@example.org>",
+    "To: Jane <jane@example.com>",
+    `Subject: ${subject}`,
+    "Date: Sun, 29 Nov 2026 10:00:00 +0000",
+    `Message-ID: <${messageId}>`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    body,
+    "",
+  ].join("\r\n");
+  assert.ok((await sendInbound("alice@example.org", "jane@example.com", ftsMessage("Zebra", "fts-a@example.org", "quokka quokka quokka"))).ok);
+  assert.ok((await sendInbound("alice@example.org", "jane@example.com", ftsMessage("Zebra", "fts-b@example.org", "quokka once"))).ok);
+  const [[, ranked]] = await jmap(jane, [["Email/query", { accountId, filter: { text: "quokka" }, sort: [{ property: "relevance" }] }, "q"]]);
+  assert.equal(ranked.ids.length, 2);
+  const [[, got]] = await jmap(jane, [["Email/get", { accountId, ids: ranked.ids, properties: ["subject", "preview"] }, "g"]]);
+  const previewById = Object.fromEntries(got.list.map((email) => [email.id, email.preview]));
+  assert.match(previewById[ranked.ids[0]], /quokka quokka quokka/);
+  const [[, prefix]] = await jmap(jane, [["Email/query", { accountId, filter: { text: "quok" } }, "q"]]);
+  assert.equal(prefix.ids.length, 2);
+  const [[, midWord]] = await jmap(jane, [["Email/query", { accountId, filter: { text: "uokk" } }, "q"]]);
+  assert.equal(midWord.ids.length, 0);
 });
 
 test("deleting an account removes its mail and credentials", async () => {

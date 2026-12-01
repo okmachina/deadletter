@@ -47,6 +47,7 @@ extension MailAccount {
         for reference in Set(parsed.messageID + parsed.inReplyTo + parsed.references) {
             try db.execute("INSERT OR IGNORE INTO email_refs (email_id, message_id) VALUES (?, ?)", .text(id), .text(reference))
         }
+        try journal(type: "email", id: id, kind: "created", snapshot: nil, modseq: modseq)
         try touchMailboxes(Set(mailboxIDs), modseq: modseq)
         return (id, blobID, threadID, Int64(raw.count))
     }
@@ -107,6 +108,9 @@ extension MailAccount {
         guard let row = try db.execute("SELECT thread_id, blob_id FROM emails WHERE id = ? AND destroyed = 0", .text(id)).first else {
             throw SetError.notFound
         }
+        // Journal the pre-destroy membership/keywords/search before the
+        // membership rows are deleted and `search` is nulled.
+        try journal(type: "email", id: id, kind: "destroyed", snapshot: try emailChangeSnapshot(id: id, includeSearch: true), modseq: modseq)
         let mailboxes = try db.execute("SELECT mailbox_id FROM email_mailboxes WHERE email_id = ?", .text(id)).compactMap { $0["mailbox_id"]?.text }
         try db.execute("DELETE FROM email_mailboxes WHERE email_id = ?", .text(id))
         try db.execute("DELETE FROM email_keywords WHERE email_id = ?", .text(id))
@@ -312,6 +316,23 @@ extension MailAccount {
     // MARK: Email/query
 
     func emailQuery(_ arguments: [String: JSON]) throws -> JSON {
+        let pairs = try emailQueryPairs(arguments)
+        let collapse = arguments["collapseThreads"]?.bool ?? false
+        var ids: [String] = []
+        if collapse {
+            var seenThreads = Set<String>()
+            for pair in pairs where seenThreads.insert(pair.threadID).inserted {
+                ids.append(pair.id)
+            }
+        } else {
+            ids = pairs.map(\.id)
+        }
+        return try queryResponse(ids, arguments: arguments, collapse: collapse, canCalculate: true)
+    }
+
+    /// The Email/query result as ordered (id, threadId) pairs, before
+    /// collapsing threads and before position/limit paging.
+    func emailQueryPairs(_ arguments: [String: JSON]) throws -> [(id: String, threadID: String)] {
         var bindings: [SQLValue] = []
         var whereClause = "e.destroyed = 0"
         if let filter = arguments["filter"], !filter.isNull {
@@ -331,6 +352,20 @@ extension MailAccount {
                 guard let keyword = comparator["keyword"]?.string else { throw MethodError.unsupportedSort }
                 bindings.append(.text(keyword))
                 orderTerms.append("EXISTS (SELECT 1 FROM email_keywords k WHERE k.email_id = e.id AND k.keyword = ?) \(direction)")
+            case "relevance":
+                // Ranked by bm25 over the filter's positive text/body
+                // terms, most relevant first by default (bm25 is
+                // negative, so the default direction is ASC). A message
+                // matching none of the terms has no rank and sorts last.
+                // With no text terms at all there is nothing to rank by.
+                // The rank is a correlated subquery so the filter keeps
+                // its own MATCH subqueries and their NOT/OR semantics.
+                guard let expression = FTSSearch.rankingExpression(arguments["filter"]) else {
+                    throw MethodError.unsupportedSort
+                }
+                bindings.append(.text(expression))
+                let rankDirection = (comparator["isAscending"]?.bool ?? false) ? "DESC" : "ASC"
+                orderTerms.append("COALESCE((SELECT bm25(emails_fts) FROM emails_fts WHERE emails_fts MATCH ? AND emails_fts.id = e.id), 0) \(rankDirection)")
             default:
                 throw MethodError.unsupportedSort
             }
@@ -346,17 +381,10 @@ extension MailAccount {
             "SELECT e.id, e.thread_id FROM emails e WHERE \(whereClause) ORDER BY \(orderTerms.joined(separator: ", "))",
             bindings
         )
-        let collapse = arguments["collapseThreads"]?.bool ?? false
-        var ids: [String] = []
-        var seenThreads = Set<String>()
-        for row in rows {
-            guard let id = row["id"]?.text else { continue }
-            if collapse, let thread = row["thread_id"]?.text {
-                if !seenThreads.insert(thread).inserted { continue }
-            }
-            ids.append(id)
+        return rows.compactMap { row in
+            guard let id = row["id"]?.text, let threadID = row["thread_id"]?.text else { return nil }
+            return (id, threadID)
         }
-        return try queryResponse(ids, arguments: arguments, collapse: collapse)
     }
 
     /// Escapes `%`, `_` and `\` for a LIKE pattern with ESCAPE '\'.
@@ -424,8 +452,21 @@ extension MailAccount {
                 clauses.append("e.has_attachment = ?")
             case "text", "body":
                 guard let text = value.string else { throw MethodError.unsupportedFilter }
-                bindings.append(likePattern(text))
-                clauses.append("e.search LIKE ? ESCAPE '\\'")
+                if let expression = FTSSearch.matchExpression(text) {
+                    bindings.append(.text(expression))
+                    // The MATCH lives in its own subquery: FTS5 rejects
+                    // MATCH under NOT, or OR-ed with a non-FTS condition
+                    // ("unable to use function MATCH in the requested
+                    // context"), but a self-contained subquery can appear
+                    // anywhere a predicate can. `text` and `body` are
+                    // still the same search (see FTSSearch).
+                    clauses.append("e.id IN (SELECT id FROM emails_fts WHERE emails_fts MATCH ?)")
+                } else {
+                    // No searchable words (e.g. only punctuation): FTS5
+                    // cannot express it, and an empty MATCH is a syntax
+                    // error, so the condition matches nothing.
+                    clauses.append("0")
+                }
             case "from", "to", "cc", "bcc":
                 guard let text = value.string else { throw MethodError.unsupportedFilter }
                 bindings.append(likePattern(text))
@@ -661,6 +702,13 @@ extension MailAccount {
         }
         if mailboxes.isEmpty { throw SetError.invalidProperties(["mailboxIds"], "An email must be in at least one mailbox") }
 
+        // Journal the pre-change membership/keywords before mutating, so
+        // /queryChanges can rebuild the result at an older state.
+        let snapshot: JSON = [
+            "mailboxIds": JSON(Array(originalMailboxes).sorted()),
+            "keywords": JSON(Array(originalKeywords).sorted()),
+        ]
+        try journal(type: "email", id: id, kind: "updated", snapshot: snapshot, modseq: modseq)
         let keywordObject = JSON.object(Dictionary(uniqueKeysWithValues: keywords.sorted().map { ($0, JSON.bool(true)) }))
         try db.execute("UPDATE emails SET keywords = ?, updated = ? WHERE id = ?", keywordObject.sql, .int(modseq), .text(id))
         for keyword in originalKeywords.subtracting(keywords) {
