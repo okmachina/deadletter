@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/deadletter-client", "crates/worker"]
+# The Day app is its own workspace (Day requires an empty [workspace] in the
+# app crate), so it is excluded here; see apps/deadletter-day/Cargo.toml.
+exclude = ["apps/deadletter-day"]
